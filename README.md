@@ -1,21 +1,24 @@
 # ChainLens
 
-A Bitcoin transaction and block inspector written from scratch in pure Python (standard library only).
+A Bitcoin transaction and block inspector with a full script interpreter, written from scratch in pure Python (standard library only).
 
-## Status
+## What it does
 
-- `keyforge/`: SHA-256, RIPEMD-160, tagged hashes, secp256k1, ECDSA (RFC6979), BIP340 Schnorr, Base58, Bech32/Bech32m, addresses, BIP32, BIP39. Tested on the official vectors.
-- `chainlens/tx.py`: legacy and segwit (BIP144) transactions, txid, wtxid, weight.
-- `chainlens/sighash.py`: legacy, BIP143 and BIP341 signature hashes.
-- `chainlens/interpreter.py`: script interpreter that follows Bitcoin Core. It passes all 1284 cases of Core's `script_tests.json` with the exact error codes, plus `tx_valid.json`, `tx_invalid.json` and `sighash.json`.
-- Taproot: BIP341 wallet vectors pass.
+- Parses transactions (legacy and segwit) and blocks, and explains them: fees, fee rate, script types, addresses, timelocks, RBF, warnings.
+- Runs every input through a script interpreter that follows Bitcoin Core (P2SH, segwit v0, Taproot, CLTV, CSV) with Core's exact error codes.
+- Reads Bitcoin Core's `blk*.dat`, `rev*.dat` and `xor.dat` files.
+- Verifies all 4386 inputs of mainnet block 900000 (cached in `data/`).
 
-Next: a readable report per transaction, blocks, and real mainnet data.
-
-## Run the tests
+## Run
 
 ```bash
 python3 -m pytest -q
+python3 cli.py tx <raw_hex> --prevouts prevouts.json
+python3 cli.py verify-real 900000
+python3 cli.py eval "2 3 ADD 5 EQUAL" --flags P2SH
+python3 cli.py asm 76a914...88ac
 ```
+
+Test vectors come from bitcoin/bitcoin and bitcoin/bips, see `vectors/SOURCES.md`.
 
 MIT license.
