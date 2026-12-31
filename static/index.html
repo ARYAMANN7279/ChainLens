@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chainlens: Bitcoin transaction visualizer</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e3e0;
+          --in:#2f6fdf; --out:#1f9d63; --fee:#d9822b; --bad:#c9372c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 28px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { margin:0; font-size:20px; } header p { margin:4px 0 0; color:var(--muted); }
+  main { max-width:1100px; margin:0 auto; padding:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-bottom:16px; }
+  textarea, input { width:100%; font:13px ui-monospace, Menlo, monospace; padding:8px; border:1px solid var(--line); border-radius:6px; }
+  textarea { height:90px; }
+  button { background:var(--ink); color:#fff; border:0; border-radius:6px; padding:8px 14px; cursor:pointer; margin:6px 6px 0 0; }
+  button.ghost { background:#fff; color:var(--ink); border:1px solid var(--line); }
+  .tabs button { margin-right:4px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:10px; }
+  .stat { border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .stat b { display:block; font-size:18px; } .stat span { color:var(--muted); font-size:12px; }
+  .flow { display:grid; grid-template-columns: 1fr 60px 1fr; align-items:center; gap:8px; }
+  .box { border-radius:8px; padding:8px 10px; margin:6px 0; color:#fff; font-size:13px; word-break:break-all; }
+  .box small { opacity:.85; display:block; }
+  .in { background:var(--in); } .out { background:var(--out); } .feebox { background:var(--fee); }
+  .arrow { text-align:center; font-size:28px; color:var(--muted); }
+  .warn { color:var(--bad); margin:2px 0; }
+  .ok { color:var(--out); }
+  pre { background:#f2f2ef; padding:10px; border-radius:6px; overflow:auto; font-size:12px; max-height:360px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td, th { border-bottom:1px solid var(--line); text-align:left; padding:5px 6px; vertical-align:top; }
+  .stack span { display:inline-block; background:#eef; border-radius:4px; padding:1px 5px; margin:1px; font:12px ui-monospace, monospace; }
+  .hidden { display:none; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>chainlens</h1>
+  <p>Paste a Bitcoin transaction and see where the money goes, what it pays in fees, and whether every signature checks out.</p>
+</header>
+<main>
+  <div class="tabs card">
+    <button onclick="show('txview')">Transaction</button>
+    <button class="ghost" onclick="show('scriptview')">Script playground</button>
+    <button class="ghost" onclick="show('blockview'); loadBlock()">Real block check</button>
+    <button class="ghost" onclick="show('fileview')">Block files (blk/rev/xor)</button>
+  </div>
+
+  <section id="txview">
+    <div class="card">
+      <div id="examples" class="muted">Loading real mainnet examples...</div>
+      <label>Raw transaction (hex)</label>
+      <textarea id="raw" placeholder="0200000001..."></textarea>
+      <label>Spent outputs (optional JSON list, one per input: {"value": sats, "script_pubkey": hex})</label>
+      <textarea id="prevouts" placeholder='[{"value": 100000, "script_pubkey": "0014..."}]'></textarea>
+      <button onclick="analyzeTx()">Analyze</button>
+    </div>
+    <div id="result" class="hidden">
+      <div class="card"><div class="grid" id="stats"></div></div>
+      <div class="card"><h3>Money flow</h3><div class="flow"><div id="ins"></div><div class="arrow">&#10140;</div><div id="outs"></div></div></div>
+      <div class="card"><h3>Plain-language summary</h3><div id="story"></div><div id="warnings"></div></div>
+      <div class="card"><h3>Inputs and outputs in detail</h3><div id="detail"></div></div>
+      <div class="card"><h3>Full JSON report</h3><pre id="json"></pre></div>
+    </div>
+  </section>
+
+  <section id="scriptview" class="hidden">
+    <div class="card">
+      <label>Script (Bitcoin Core test syntax, e.g. <code>2 3 ADD 5 EQUAL</code>)</label>
+      <input id="asm" value="1 2 DUP ADD 3 EQUALVERIFY 4 5 WITHIN NOT">
+      <label>Flags</label><input id="flags" value="P2SH,MINIMALDATA">
+      <button onclick="runScript()">Run step by step</button>
+    </div>
+    <div class="card hidden" id="traceCard"><div id="traceResult"></div><table id="trace"></table></div>
+  </section>
+
+  <section id="fileview" class="hidden">
+    <div class="card">
+      <p>Load Bitcoin Core's raw files: a <code>blk*.dat</code> block file, the matching <code>rev*.dat</code> undo file (it holds the coins each block spent, so fees can be computed) and <code>xor.dat</code> (the key Core uses to scramble these files on disk).</p>
+      <label>blk*.dat</label><input type="file" id="fblk"><label>rev*.dat</label><input type="file" id="frev"><label>xor.dat</label><input type="file" id="fxor">
+      <button onclick="uploadBlocks()">Analyze blocks</button> <span id="fstatus" class="muted"></span>
+    </div>
+    <div id="fblocks"></div>
+  </section>
+
+  <section id="blockview" class="hidden">
+    <div class="card"><div id="blockres" class="muted">Verifying every input of the cached mainnet block. This takes a while in pure Python.</div></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const sats = v => (v / 1e8).toFixed(8) + " BTC";
+const short = s => s && s.length > 22 ? s.slice(0, 10) + "..." + s.slice(-8) : (s || "");
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function show(id) {
+  for (const s of ["txview", "scriptview", "blockview", "fileview"]) $(s).classList.toggle("hidden", s !== id);
+}
+
+async function loadExamples() {
+  try {
+    const list = await (await fetch("/api/examples")).json();
+    if (!list.length) { $("examples").textContent = "No cached block: run tools/fetch_block.py to get real examples."; return; }
+    $("examples").innerHTML = "Real mainnet examples (block " + list[0].height + "): " +
+      list.map(e => `<button class="ghost" onclick="loadExample('${e.txid}')">${esc(e.type)}</button>`).join("");
+  } catch (e) { $("examples").textContent = ""; }
+}
+
+async function loadExample(txid) {
+  const e = await (await fetch("/api/examples/" + txid)).json();
+  $("raw").value = e.raw;
+  $("prevouts").value = JSON.stringify(e.prevouts);
+  analyzeTx();
+}
+
+async function analyzeTx() {
+  const body = { raw: $("raw").value.trim() };
+  if ($("prevouts").value.trim()) {
+    try { body.prevouts = JSON.parse($("prevouts").value); } catch (e) { alert("Spent outputs must be valid JSON"); return; }
+  }
+  const r = await (await fetch("/api/tx", { method: "POST", body: JSON.stringify(body) })).json();
+  if (r.error) { alert(r.error + ": " + r.message); return; }
+  render(r);
+}
+
+function stat(label, value) { return `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`; }
+
+function render(r) {
+  $("result").classList.remove("hidden");
+  const verified = r.script_verification ? (r.script_verification.every(v => v.valid) ? "all valid" : "INVALID") : "not checked";
+  $("stats").innerHTML = [
+    stat("size (bytes)", r.size), stat("weight (WU)", r.weight), stat("virtual size (vB)", r.vbytes),
+    stat("fee", r.fee !== undefined ? r.fee + " sats" : "need prevouts"),
+    stat("fee rate", r.feerate_sat_vb !== undefined ? r.feerate_sat_vb + " sat/vB" : "-"),
+    stat("signatures", verified), stat("SegWit saving", r.segwit_savings ? r.segwit_savings.percent_saved + "%" : "none"),
+    stat("replaceable (RBF)", r.rbf_signaling ? "yes" : "no"),
+  ].join("");
+  $("ins").innerHTML = r.inputs.map(i => `<div class="box in">${i.value !== undefined ? sats(i.value) : "input " + i.index}
+      <small>${esc(i.type || "")} ${esc(short(i.address || i.prev_txid))}</small></div>`).join("");
+  $("outs").innerHTML = r.outputs.map(o => `<div class="box out">${sats(o.value)}
+      <small>${esc(o.type)} ${esc(short(o.address || o.op_return_text || ""))}</small></div>`).join("") +
+      (r.fee !== undefined ? `<div class="box feebox">${sats(r.fee)}<small>fee to the miner</small></div>` : "");
+  const lt = r.locktime.type === "none" ? "no absolute timelock" :
+      `a ${r.locktime.type.replace("_", " ")} lock at ${r.locktime.value}${r.locktime.enforced ? "" : " (not enforced, all sequences final)"}`;
+  $("story").innerHTML = `<p>This transaction spends <b>${r.inputs.length}</b> coin(s) and creates <b>${r.outputs.length}</b> new one(s).
+     ${r.fee !== undefined ? `It pays <b>${r.fee}</b> sats in fees, about <b>${r.feerate_sat_vb}</b> sats per virtual byte.` : "Add the spent outputs to see the fee."}
+     It has ${lt}. ${r.segwit ? "It uses SegWit, so its signatures are cheaper." : "It does not use SegWit."}</p>`;
+  $("warnings").innerHTML = r.warnings.length ? r.warnings.map(w => `<div class="warn">${esc(w)}</div>`).join("") : `<div class="ok">No warnings.</div>`;
+  $("detail").innerHTML = `<table><tr><th>#</th><th>input</th><th>script</th></tr>` +
+    r.inputs.map(i => `<tr><td>${i.index}</td><td>${esc(i.prev_txid)}:${i.vout}<br>${esc(i.type || "")}
+      ${i.relative_timelock ? "<br>relative lock: " + esc(JSON.stringify(i.relative_timelock)) : ""}</td>
+      <td><code>${esc(i.script_sig_asm || "")}</code>${i.inner_script_asm ? "<br>inner: <code>" + esc(i.inner_script_asm) + "</code>" : ""}</td></tr>`).join("") +
+    `</table><table><tr><th>#</th><th>output</th><th>scriptPubKey</th></tr>` +
+    r.outputs.map(o => `<tr><td>${o.index}</td><td>${sats(o.value)}<br>${esc(o.address || o.type)}</td>
+      <td><code>${esc(o.script_pubkey_asm)}</code></td></tr>`).join("") + `</table>`;
+  $("json").textContent = JSON.stringify(r, null, 2);
+}
+
+async function fileB64(id) {
+  const f = $(id).files[0];
+  if (!f) return "";
+  const buf = new Uint8Array(await f.arrayBuffer());
+  let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function uploadBlocks() {
+  $("fstatus").textContent = "Reading files...";
+  const body = { blk: await fileB64("fblk"), rev: await fileB64("frev"), xor: await fileB64("fxor") };
+  $("fstatus").textContent = "Parsing blocks (pure Python, large files take a while)...";
+  const r = await (await fetch("/api/blockfiles", { method: "POST", body: JSON.stringify(body) })).json();
+  if (r.error) { $("fstatus").textContent = r.error + ": " + r.message; return; }
+  $("fstatus").textContent = r.blocks.length + " block(s)";
+  $("fblocks").innerHTML = r.blocks.map(b => `<div class="card"><h3>Block ${esc(b.height)} <small class="muted">${esc(b.hash)}</small></h3>
+    <div class="grid">${[stat("transactions", b.tx_count), stat("total fees", sats(b.total_fees)),
+      stat("average fee rate", b.avg_feerate_sat_vb + " sat/vB"), stat("weight", b.weight),
+      stat("merkle root", b.merkle_valid ? "valid" : "INVALID"), stat("witness commitment", b.witness_commitment)].join("")}</div>
+    <details><summary>Transactions</summary><table><tr><th>#</th><th>txid</th><th>fee</th><th>sat/vB</th><th>in/out</th></tr>
+    ${b.txs.map(t => `<tr><td>${t.i}</td><td><a href="#" onclick="openTx('${b.hash}', ${t.i}); return false">${esc(short(t.txid))}</a></td>
+      <td>${t.fee == null ? "coinbase" : t.fee}</td><td>${t.feerate_sat_vb ?? "-"}</td><td>${t.inputs}/${t.outputs}</td></tr>`).join("")}</table></details></div>`).join("");
+}
+
+async function openTx(hash, i) { show("txview"); render(await (await fetch(`/api/blockfiles/${hash}/${i}`)).json()); }
+
+async function runScript() {
+  const r = await (await fetch("/api/script", { method: "POST", body: JSON.stringify({ asm: $("asm").value, flags: $("flags").value }) })).json();
+  $("traceCard").classList.remove("hidden");
+  if (r.error && !r.trace) { $("traceResult").innerHTML = `<div class="warn">${esc(r.error)}: ${esc(r.message || "")}</div>`; $("trace").innerHTML = ""; return; }
+  $("traceResult").innerHTML = r.ok ? `<p class="ok">Script ran to the end.</p>` : `<p class="warn">Script failed: ${esc(r.error)}</p>`;
+  $("trace").innerHTML = "<tr><th>step</th><th>opcode</th><th>stack after (top on the right)</th></tr>" +
+    r.trace.map(t => `<tr><td>${t.pos}</td><td>${esc(t.op)}${t.executed ? "" : " <span class=muted>(skipped)</span>"}</td>
+      <td class="stack">${t.stack.map(s => `<span>${esc(s || "(empty)")}</span>`).join("")}</td></tr>`).join("");
+}
+
+async function loadBlock() {
+  const r = await (await fetch("/api/block")).json();
+  if (r.error) { $("blockres").textContent = r.message; return; }
+  $("blockres").innerHTML = `<div class="grid">${[
+    stat("height", r.height), stat("transactions", r.tx_count), stat("inputs verified", r.inputs_verified),
+    stat("inputs failed", r.inputs_failed), stat("merkle root", r.merkle_valid ? "valid" : "INVALID"),
+    stat("proof of work", r.pow_valid ? "valid" : "INVALID"), stat("witness commitment", r.witness_commitment),
+    stat("total fees", sats(r.total_fees)), stat("seconds", r.seconds)].join("")}</div>
+    <h3>Input types</h3><pre>${esc(JSON.stringify(r.input_types, null, 2))}</pre><p class="muted">Source: ${esc(r.source)}</p>`;
+}
+loadExamples();
+</script>
+</body>
+</html>
